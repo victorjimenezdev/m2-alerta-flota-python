@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/
+dist/
+*.zip
+*.sqlite*
+*.log
+.DS_Store
