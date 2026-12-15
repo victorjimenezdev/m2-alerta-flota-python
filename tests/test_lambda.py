@@ -162,6 +162,32 @@ class LambdaAdapterTests(unittest.TestCase):
         )
         self.assertEqual(len(notifier.sent), 1)
 
+    def test_parallel_batch_retries_only_failed_messages(self):
+        class SelectiveNotifier(RecordingNotifier):
+            """Reject one delivery without contacting a provider."""
+
+            def send(self, event_id, event, received_at):
+                if event_id == "failed":
+                    raise DeliveryError("Rejected", retryable=False)
+                super().send(event_id, event, received_at)
+
+        notifier = SelectiveNotifier()
+        service = FleetAlertService(notifier, retry_delay_seconds=0)
+        records = [
+            {
+                "messageId": name,
+                "eventSource": "aws:sqs",
+                "body": json.dumps(self.emergency_payload),
+            }
+            for name in ("sent", "failed")
+        ]
+        with self.assertLogs("fleet_alerts.service", level="ERROR"):
+            result = handle_lambda_event({"Records": records}, service=service)
+        self.assertEqual(
+            result, {"batchItemFailures": [{"itemIdentifier": "failed"}]}
+        )
+        self.assertEqual([item[0] for item in notifier.sent], ["sent"])
+
     def test_http_validation_error_status_codes(self):
         service = FleetAlertService(ConsoleNotifier(), retry_delay_seconds=0)
         wrong_method = handle_lambda_event(

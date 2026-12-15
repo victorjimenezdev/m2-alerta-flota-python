@@ -126,6 +126,7 @@ class EventHandler(BaseHTTPRequestHandler):
                 "emergency_received",
                 event_id=event_id,
                 received_at=received_at,
+                message="Emergency request received",
                 vehicle_plate=event.vehicle_plate,
                 status=event.status,
                 latitude=event.coordinates.latitude,

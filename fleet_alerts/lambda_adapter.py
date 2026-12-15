@@ -18,6 +18,10 @@ LOGGER = logging.getLogger(__name__)
 MAX_PAYLOAD_BYTES = 16_384
 
 _CACHED_SERVICE: FleetAlertService | None = None
+_COMMON_HEADERS = {
+    "Content-Type": "application/json",
+    "X-Content-Type-Options": "nosniff",
+}
 
 
 def build_service(settings: Settings | None = None) -> FleetAlertService:
@@ -25,6 +29,7 @@ def build_service(settings: Settings | None = None) -> FleetAlertService:
     resolved = settings or Settings.from_environment()
     configure_logging(resolved.log_level)
     notifier = create_notifier(resolved)
+
     queue_publisher = (
         SqsQueuePublisher(
             resolved.emergency_queue_url,
@@ -53,11 +58,8 @@ def reset_default_service() -> None:
 def _proxy_response(status: HTTPStatus, payload: dict[str, object]) -> dict:
     return {
         "statusCode": int(status),
-        "headers": {
-            "Content-Type": "application/json",
-            "X-Content-Type-Options": "nosniff",
-        },
-        "body": json.dumps(payload, ensure_ascii=False),
+        "headers": _COMMON_HEADERS,
+        "body": json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
     }
 
 
@@ -91,7 +93,7 @@ def _decode_http_body(event: dict[str, Any]) -> bytes:
     if raw_body is None or raw_body == "":
         raise EventValidationError("Request body is required")
     if isinstance(raw_body, dict):
-        return json.dumps(raw_body).encode("utf-8")
+        return json.dumps(raw_body, separators=(",", ":")).encode("utf-8")
     if not isinstance(raw_body, str):
         raise EventValidationError("Request body must be a JSON string")
     if event.get("isBase64Encoded"):
@@ -108,29 +110,52 @@ def _handle_sqs_event(
     event: dict[str, Any],
     service: FleetAlertService,
 ) -> dict[str, list[dict[str, str]]]:
+    """Process SQS batch, collecting failures for Lambda retry.
+
+    Ignore positions and return malformed records for retry.
+    """
     failures: list[dict[str, str]] = []
+    batch_to_send: list[tuple[str, str, object, str]] = []
+
     for record in event.get("Records", []):
         message_id = str(record.get("messageId", ""))
         try:
             body = json.loads(record.get("body", ""))
+            if not isinstance(body, dict):
+                raise ValueError("Invalid SQS message")
             event_id = str(body.get("event_id") or message_id)
             received_at = str(body.get("received_at") or utc_now())
             payload = body.get("event", body)
-            service.deliver_queued_emergency(event_id, payload, received_at)
-        except (
-            DeliveryError,
-            EventValidationError,
-            ValueError,
-            TypeError,
-        ) as error:
+
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid event")
+            if payload.get("type") == "Position":
+                continue
+            if payload.get("type") != "Emergency":
+                raise ValueError("Unknown event type")
+            log_event(
+                LOGGER,
+                logging.INFO,
+                "queued_emergency_received",
+                event_id=event_id,
+                message_id=message_id,
+                received_at=received_at,
+            )
+            batch_to_send.append((event_id, message_id, payload, received_at))
+        except (ValueError, TypeError, KeyError) as error:
             log_event(
                 LOGGER,
                 logging.ERROR,
                 "sqs_record_failed",
                 message_id=message_id,
-                reason=type(error).__name__,
+                reason=f"ParseError: {type(error).__name__}",
             )
             failures.append({"itemIdentifier": message_id})
+
+    failures.extend(
+        {"itemIdentifier": failed}
+        for failed in service.deliver_queued_batch(batch_to_send)
+    )
     return {"batchItemFailures": failures}
 
 
@@ -171,6 +196,7 @@ def _handle_http_event(
 
     try:
         payload = json.loads(raw_bytes)
+
         result = service.process_event(payload)
     except (EventValidationError, ValueError, RecursionError) as error:
         return _proxy_response(HTTPStatus.BAD_REQUEST, {"error": str(error)})

@@ -11,9 +11,12 @@ from pathlib import Path
 DEFAULT_PORT = 8082
 DEFAULT_SMTP_HOST = "smtp.gmail.com"
 DEFAULT_SMTP_PORT = 465
-DEFAULT_SMTP_TIMEOUT_SECONDS = 8.0
+DEFAULT_SMTP_TIMEOUT_SECONDS = 5.0
 DEFAULT_RETRY_SECONDS = 5
+DEFAULT_SQS_BATCH_SIZE = 10
 MAX_PORT = 65_535
+MIN_SQS_BATCH_SIZE = 1
+MAX_SQS_BATCH_SIZE = 100
 
 
 class ConfigError(ValueError):
@@ -188,6 +191,7 @@ class Settings:
     port: int = DEFAULT_PORT
     event_db: Path = Path("fleet.sqlite")
     log_level: str = "INFO"
+    sqs_batch_size: int = DEFAULT_SQS_BATCH_SIZE
 
     @classmethod
     def from_environment(
@@ -229,6 +233,17 @@ class Settings:
         )
         log_level = source.get("LOG_LEVEL", "INFO").strip().upper() or "INFO"
 
+        sqs_batch_size = _parse_port(
+            source.get("SQS_BATCH_SIZE"),
+            DEFAULT_SQS_BATCH_SIZE,
+            "SQS_BATCH_SIZE",
+        )
+        if not (MIN_SQS_BATCH_SIZE <= sqs_batch_size <= MAX_SQS_BATCH_SIZE):
+            raise ConfigError(
+                f"SQS_BATCH_SIZE must be between {MIN_SQS_BATCH_SIZE} "
+                f"and {MAX_SQS_BATCH_SIZE}"
+            )
+
         if mail_mode is MailMode.CONSOLE:
             return cls(
                 mail_mode=mail_mode,
@@ -238,6 +253,7 @@ class Settings:
                 port=port,
                 event_db=event_db,
                 log_level=log_level,
+                sqs_batch_size=sqs_batch_size,
             )
 
         if mail_mode is MailMode.SMTP:
@@ -282,6 +298,7 @@ class Settings:
                 port=port,
                 event_db=event_db,
                 log_level=log_level,
+                sqs_batch_size=sqs_batch_size,
             )
 
         sender = _parse_address(
@@ -305,4 +322,5 @@ class Settings:
             port=port,
             event_db=event_db,
             log_level=log_level,
+            sqs_batch_size=sqs_batch_size,
         )

@@ -27,8 +27,10 @@ def log_event(
 ) -> None:
     """Emit a single-line JSON log record with a UTC timestamp."""
     record: dict[str, object] = {
-        "timestamp": utc_now(),
         "event": event_name,
+        "timestamp": utc_now(),
     }
     record.update(fields)
-    logger.log(level, json.dumps(record, ensure_ascii=False, sort_keys=True))
+    logger.log(
+        level, json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+    )

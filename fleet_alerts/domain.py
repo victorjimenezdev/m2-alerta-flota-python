@@ -82,9 +82,12 @@ def _parse_text_field(
 
 
 def _parse_coordinate(raw_value: object, name: str, limit: float) -> float:
-    value = raw_value
-    if isinstance(value, str):
-        stripped = value.strip()
+    if isinstance(raw_value, bool):
+        raise EventValidationError(
+            f"{name} must be between {-int(limit)} and {int(limit)}"
+        )
+    if isinstance(raw_value, str):
+        stripped = raw_value.strip()
         if not stripped:
             raise EventValidationError(
                 f"{name} must be between {-int(limit)} and {int(limit)}"
@@ -95,17 +98,18 @@ def _parse_coordinate(raw_value: object, name: str, limit: float) -> float:
             raise EventValidationError(
                 f"{name} must be between {-int(limit)} and {int(limit)}"
             ) from None
-
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-        or not -limit <= value <= limit
-    ):
+    elif isinstance(raw_value, (int, float)) and -limit <= raw_value <= limit:
+        value = float(raw_value)
+    else:
         raise EventValidationError(
             f"{name} must be between {-int(limit)} and {int(limit)}"
         )
-    return float(value)
+
+    if not math.isfinite(value) or not -limit <= value <= limit:
+        raise EventValidationError(
+            f"{name} must be between {-int(limit)} and {int(limit)}"
+        )
+    return value
 
 
 def parse_event(payload: object) -> FleetEvent:
@@ -118,11 +122,11 @@ def parse_event(payload: object) -> FleetEvent:
     if not isinstance(payload, dict):
         raise EventValidationError("type must be Position or Emergency")
 
-    raw_type = payload.get("type")
-    if not isinstance(raw_type, str):
+    event_type_str = payload.get("type")
+    if not isinstance(event_type_str, str):
         raise EventValidationError("type must be Position or Emergency")
     try:
-        event_type = EventType(raw_type)
+        event_type = EventType(event_type_str)
     except ValueError:
         raise EventValidationError(
             "type must be Position or Emergency"
@@ -137,13 +141,16 @@ def parse_event(payload: object) -> FleetEvent:
     if not isinstance(raw_coordinates, dict):
         raise EventValidationError("coordinates must be an object")
 
+    lat_value = raw_coordinates.get("latitude")
+    lon_value = raw_coordinates.get("longitude")
+    if "latitude" not in raw_coordinates or "longitude" not in raw_coordinates:
+        raise EventValidationError(
+            "coordinates must contain latitude and longitude"
+        )
+
     coordinates = Coordinates(
-        latitude=_parse_coordinate(
-            raw_coordinates.get("latitude"), "latitude", MAX_LATITUDE
-        ),
-        longitude=_parse_coordinate(
-            raw_coordinates.get("longitude"), "longitude", MAX_LONGITUDE
-        ),
+        latitude=_parse_coordinate(lat_value, "latitude", MAX_LATITUDE),
+        longitude=_parse_coordinate(lon_value, "longitude", MAX_LONGITUDE),
     )
     return FleetEvent(
         event_type=event_type,

@@ -1,5 +1,6 @@
 """Core application service for fleet event ingestion and alerting."""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import logging
 import time
@@ -13,6 +14,7 @@ from .queue_publisher import AlertQueuePublisher
 
 LOGGER = logging.getLogger(__name__)
 TRANSIENT_RETRY_DELAY_SECONDS = 0.5
+EMAIL_PARALLEL_WORKERS = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +126,46 @@ class FleetAlertService:
         """Deliver an emergency alert consumed from an SQS record."""
         event = parse_event(payload)
         return self._deliver_alert(event_id, event, received_at)
+
+    def deliver_queued_batch(
+        self,
+        batch: list[tuple[str, str, object, str]],
+    ) -> list[str]:
+        """Deliver alerts concurrently and return failed SQS IDs."""
+        if not batch:
+            return []
+        started = time.monotonic()
+        failures = []
+        with ThreadPoolExecutor(max_workers=EMAIL_PARALLEL_WORKERS) as pool:
+            futures = {
+                pool.submit(
+                    self.deliver_queued_emergency, event_id, payload, received
+                ): message_id
+                for event_id, message_id, payload, received in batch
+            }
+            for future in as_completed(futures):
+                try:
+                    future.result()
+                except Exception as error:
+                    message_id = futures[future]
+                    failures.append(message_id)
+                    log_event(
+                        LOGGER,
+                        logging.ERROR,
+                        "sqs_record_failed",
+                        message_id=message_id,
+                        reason=type(error).__name__,
+                    )
+        log_event(
+            LOGGER,
+            logging.INFO,
+            "alert_batch_completed",
+            batch_size=len(batch),
+            failed_count=len(failures),
+            mode=self.notifier.mode.value,
+            delivery_ms=round((time.monotonic() - started) * 1000, 1),
+        )
+        return failures
 
     def _deliver_alert(
         self,
